@@ -85,6 +85,10 @@ it("fcumsum(array, f) returns zero if there are no numbers", () => {
   assert.deepStrictEqual(Array.from(fcumsum([undefined, NaN, {}].map(box), unbox)), [0, 0, 0]);
 });
 
+it("fcumsum(array) handles overflow", () => {
+  assert.deepStrictEqual(Array.from(fcumsum([1e308, 1e308, -1e308])), [1e308, Infinity, 1e308]);
+});
+
 it("fcumsum(array, f) passes the accessor d, i, and array", () => {
   const results = [];
   const array = ["a", "b", "c"];

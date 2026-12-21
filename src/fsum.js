@@ -3,16 +3,37 @@ export class Adder {
   constructor() {
     this._partials = new Float64Array(32);
     this._n = 0;
+    this._scale = 0;
   }
   add(x) {
-    const p = this._partials;
+    let p = this._partials;
     let i = 0;
-    for (let j = 0; j < this._n && j < 32; j++) {
-      const y = p[j],
-        hi = x + y,
-        lo = Math.abs(x) < Math.abs(y) ? x - (hi - y) : y - (hi - x);
-      if (lo) p[i++] = lo;
+    if (this._scale) x *= Math.pow(2, -this._scale);
+    for (let j = 0; j < this._n; j++) {
+      let y = p[j];
+      let hi = x + y;
+      if (!isFinite(hi) && isFinite(x) && isFinite(y)) {
+        this._scale++;
+        for (let k = 0; k < this._n; k++) p[k] *= 0.5;
+        x *= 0.5;
+        y = p[j];
+        hi = x + y;
+      }
+      const lo = Math.abs(x) < Math.abs(y) ? x - (hi - y) : y - (hi - x);
+      if (lo) {
+        if (i === p.length) {
+          const q = new Float64Array(p.length * 2);
+          q.set(p);
+          p = this._partials = q;
+        }
+        p[i++] = lo;
+      }
       x = hi;
+    }
+    if (i === p.length) {
+      const q = new Float64Array(p.length * 2);
+      q.set(p);
+      p = this._partials = q;
     }
     p[i] = x;
     this._n = i + 1;
@@ -36,7 +57,7 @@ export class Adder {
         if (y == x - hi) hi = x;
       }
     }
-    return hi;
+    return this._scale ? hi * Math.pow(2, this._scale) : hi;
   }
 }
 

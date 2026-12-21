@@ -90,6 +90,20 @@ it("fsum(array, f) returns zero if there are no numbers", () => {
   assert.strictEqual(fsum([undefined, NaN, {}].map(box), unbox), 0);
 });
 
+it("fsum(array) handles overflow", () => {
+  assert.strictEqual(fsum([1e308, 1e308, -1e308]), 1e308);
+  assert.strictEqual(fsum([1e308, 1e308]), Infinity);
+  assert.strictEqual(fsum([1e308, -1e308, 1e308]), 1e308);
+  assert.strictEqual(fsum([Infinity, 1]), Infinity);
+  assert.strictEqual(fsum([1, Infinity]), Infinity);
+});
+
+it("fsum(adder) handles more than 32 partials", () => {
+  const adder = new Adder();
+  for (let i = 0; i <= 36; ++i) adder.add(Math.pow(2, 1020 - 54 * i));
+  assert.strictEqual(+adder, Math.pow(2, 1020));
+});
+
 it("fsum(array, f) passes the accessor d, i, and array", () => {
   const results = [];
   const array = ["a", "b", "c"];
