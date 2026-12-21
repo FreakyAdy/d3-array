@@ -6,7 +6,12 @@ name: pr-bot worker
 on:
   schedule:
     - cron: "17 5,8,11,14,17 * * *"
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: "Verify this existing fork PR only (skip the worker); empty = normal run"
+        required: false
+        default: ""
 
 permissions:
   contents: write
@@ -22,6 +27,7 @@ env:
 
 jobs:
   work:
+    if: github.event_name != 'workflow_dispatch' || inputs.pr == ''
     runs-on: ubuntu-latest
     timeout-minutes: 50
     outputs:
@@ -150,15 +156,33 @@ jobs:
 
   verify:
     needs: work
-    if: needs.work.outputs.pr != ''
+    if: always() && (needs.work.outputs.pr != '' || inputs.pr != '')
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
+      - name: Resolve PR
+        id: pr
+        env:
+          INPUT_PR: ${{ inputs.pr }}
+          WORK_PR: ${{ needs.work.outputs.pr }}
+          WORK_BRANCH: ${{ needs.work.outputs.branch }}
+        run: |
+          PR="${WORK_PR:-$INPUT_PR}"
+          BRANCH="$WORK_BRANCH"
+          if [ -z "$BRANCH" ]; then
+            BRANCH=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .head.ref)
+          fi
+          NUMBER=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .body | sed -n 's/^Closes #\([0-9][0-9]*\).*/\1/p' | head -1)
+          test -n "$PR" && test -n "$BRANCH" && test -n "$NUMBER"
+          echo "pr=$PR" >> "$GITHUB_OUTPUT"
+          echo "branch=$BRANCH" >> "$GITHUB_OUTPUT"
+          echo "number=$NUMBER" >> "$GITHUB_OUTPUT"
+
       - uses: actions/checkout@v7
         with:
-          ref: ${{ needs.work.outputs.branch }}
+          ref: ${{ steps.pr.outputs.branch }}
           fetch-depth: 0
 
       - uses: pnpm/action-setup@v6
@@ -185,7 +209,7 @@ jobs:
 
       - name: Build verifier prompt
         env:
-          NUMBER: ${{ needs.work.outputs.number }}
+          NUMBER: ${{ steps.pr.outputs.number }}
         run: |
           gh issue view "$NUMBER" --json body -q .body > "$RUNNER_TEMP/task.md"
           git fetch --no-tags origin "$DEFAULT_BRANCH"
@@ -195,16 +219,22 @@ jobs:
 
       - name: Run verifier
         run: |
-          set +e
-          timeout 600 opencode run --auto --model "$VERIFIER_MODEL" "$(cat "$RUNNER_TEMP/verifier-prompt.md")" < /dev/null > "$RUNNER_TEMP/verdict.txt" 2>&1
-          CODE=$?
-          set -e
-          cat "$RUNNER_TEMP/verdict.txt"
-          test "$CODE" -eq 0
+          ok=0
+          for M in "$VERIFIER_MODEL" opencode/mimo-v2.6-flash-free opencode/flint-v1.1-free opencode/deepseek-v4.1-flash-free; do
+            echo "--- verifier model: $M ---"
+            set +e
+            timeout 600 opencode run --auto --model "$M" "$(cat "$RUNNER_TEMP/verifier-prompt.md")" < /dev/null > "$RUNNER_TEMP/verdict.txt" 2>&1
+            CODE=$?
+            set -e
+            cat "$RUNNER_TEMP/verdict.txt"
+            if [ "$CODE" -eq 0 ] && grep -q "VERDICT:" "$RUNNER_TEMP/verdict.txt"; then ok=1; break; fi
+            echo "model $M gave no verdict (exit $CODE); trying the next model"
+          done
+          test "$ok" -eq 1
 
       - name: Apply verdict
         env:
-          PR: ${{ needs.work.outputs.pr }}
+          PR: ${{ steps.pr.outputs.pr }}
         run: |
           if node bot/guard.mjs verdict --file "$RUNNER_TEMP/verdict.txt"; then
             gh pr edit "$PR" --add-label bot:ready
