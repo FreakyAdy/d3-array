@@ -58,6 +58,7 @@
   },
   "upstream": {
     "repo": "d3/d3-array",
+    "fork": "FreakyAdy/d3-array",
     "base": "main",
     "maxPerDay": 1,
     "allowedKinds": ["kind:test", "kind:lint", "kind:bug"],

@@ -39,6 +39,12 @@ const slug = (s) =>
     .slice(0, 32)
     .replace(/-+$/g, "") || "fix";
 
+function repoFromRemote(name) {
+  const url = trySh("git", ["remote", "get-url", name]);
+  const match = url && url.trim().match(/github\.com[:/]([^/]+)\/([^/]+?)(?:\.git)?$/);
+  return match ? `${match[1]}/${match[2]}` : null;
+}
+
 function main() {
   const config = JSON.parse(readFileSync(configPath, "utf8"));
   const up = config.upstream;
@@ -47,7 +53,7 @@ function main() {
     process.exit(2);
   }
 
-  const fork = sh("gh", ["repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"]).trim();
+  const fork = (up.fork || config.fork || repoFromRemote("origin") || sh("gh", ["repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"])).trim();
   const forkOwner = fork.split("/")[0];
   const pr = JSON.parse(
     sh("gh", ["pr", "view", String(prNumber), "--repo", fork, "--json", "number,title,body,state,labels,headRefName,commits,files,url"]),
