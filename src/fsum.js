@@ -3,14 +3,23 @@ export class Adder {
   constructor() {
     this._partials = new Float64Array(32);
     this._n = 0;
+    this._scale = 0;
   }
   add(x) {
     const p = this._partials;
+    if (this._scale) x *= Math.pow(2, -this._scale);
     let i = 0;
     for (let j = 0; j < this._n && j < 32; j++) {
-      const y = p[j],
-        hi = x + y,
-        lo = Math.abs(x) < Math.abs(y) ? x - (hi - y) : y - (hi - x);
+      let y = p[j],
+        hi = x + y;
+      if (!isFinite(hi) && isFinite(x) && isFinite(y)) {
+        for (let k = 0; k < this._n; k++) p[k] /= 2;
+        x /= 2;
+        ++this._scale;
+        y = p[j];
+        hi = x + y;
+      }
+      const lo = Math.abs(x) < Math.abs(y) ? x - (hi - y) : y - (hi - x);
       if (lo) p[i++] = lo;
       x = hi;
     }
@@ -36,7 +45,7 @@ export class Adder {
         if (y == x - hi) hi = x;
       }
     }
-    return hi;
+    return hi * Math.pow(2, this._scale);
   }
 }
 

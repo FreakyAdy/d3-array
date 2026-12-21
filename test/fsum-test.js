@@ -20,6 +20,14 @@ it("fsum(array) is an exact sum", () => {
   assert.strictEqual(fsum(["20", "3"].map(box), unbox), 23);
 });
 
+it("fsum(array) is an exact sum when an intermediate sum overflows", () => {
+  assert.strictEqual(fsum([1e308, 1e308, -1e308]), 1e308);
+  assert.strictEqual(fsum([1e308, 1e308]), Infinity);
+  assert.strictEqual(fsum([1e308, -1e308, 1e308]), 1e308);
+  assert.strictEqual(fsum([Infinity, 1]), Infinity);
+  assert.strictEqual(fsum([1, Infinity]), Infinity);
+});
+
 it("fsum(array) returns the fsum of the specified numbers", () => {
   assert.strictEqual(fsum([1]), 1);
   assert.strictEqual(fsum([5, 1, 2, 3, 4]), 15);
