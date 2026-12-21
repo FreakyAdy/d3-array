@@ -1,0 +1,66 @@
+{
+  "maxPrsPerDay": 5,
+  "maxChangedLines": 150,
+  "protectedPaths": [
+    ".github/**",
+    "bot/**",
+    "skills/**",
+    "AGENTS.md",
+    "bot.config.json",
+    "package.json",
+    "pnpm-lock.yaml",
+    "vitest.config.js",
+    "eslint.config.js",
+    "rollup.config.js"
+  ],
+  "checkCommand": "bash bot/verify.sh",
+  "workerModel": "opencode/deepseek-v4.1-flash-free",
+  "verifierModel": "opencode/hy4-flash-free",
+  "forbiddenAddedPatterns": [
+    ".only(",
+    ".skip(",
+    "xit(",
+    "xdescribe(",
+    "@pytest.mark.skip",
+    "pytest.skip",
+    "t.Skip("
+  ],
+  "noCommentScan": {
+    "extensions": [".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".mts", ".cts", ".py", ".go", ".rs", ".java", ".kt", ".c", ".h", ".cpp", ".cs", ".swift", ".rb"],
+    "directives": [
+      "eslint-disable",
+      "eslint-enable",
+      "eslint-ignore",
+      "@ts-expect-error",
+      "@ts-ignore",
+      "@ts-nocheck",
+      "/// <reference",
+      "noqa",
+      "type: ignore",
+      "pragma: no cover",
+      "#!"
+    ]
+  },
+  "prBody": {
+    "requiredHeadings": ["Why", "What changed", "Verification"],
+    "maxLines": 40
+  },
+  "branch": {
+    "prefix": "bot/",
+    "labels": {
+      "task": "bot:task",
+      "active": "bot:active",
+      "blocked": "bot:blocked",
+      "pr": "bot:pr",
+      "ready": "bot:ready",
+      "needsWork": "bot:needs-work"
+    }
+  },
+  "upstream": {
+    "repo": "d3/d3-array",
+    "base": "main",
+    "maxPerDay": 1,
+    "allowedKinds": ["kind:test", "kind:lint", "kind:bug"],
+    "signoff": true
+  }
+}

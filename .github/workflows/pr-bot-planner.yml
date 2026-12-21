@@ -1,0 +1,54 @@
+name: pr-bot planner
+
+# Optional. The planner reads the repo and opens up to 3 small task issues (label bot:task).
+# It is manual by default. Turn the schedule on after the first worker PRs look good.
+
+on:
+  workflow_dispatch: {}
+  # schedule:
+  #   - cron: "40 6 * * *"
+
+permissions:
+  contents: read
+  issues: write
+
+env:
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+
+      - name: Setup
+        run: |
+          echo "DEFAULT_BRANCH=$(gh repo view --json defaultBranchRef -q .defaultBranchRef.name)" >> "$GITHUB_ENV"
+          echo "WORKER_MODEL=$(node -p "require('./bot.config.json').workerModel")" >> "$GITHUB_ENV"
+          for l in bot:task bot:active bot:blocked kind:lint kind:test kind:refactor kind:bug; do
+            gh label create "$l" --force >/dev/null 2>&1 || true
+          done
+
+      - name: Install opencode
+        run: |
+          curl -fsSL https://opencode.ai/install | bash
+          echo "$HOME/.opencode/bin" >> "$GITHUB_PATH"
+
+      - name: Plan
+        run: |
+          {
+            echo "Repository: $GITHUB_REPOSITORY"
+            echo "Default branch: $DEFAULT_BRANCH"
+            echo "Today (UTC): $(date -u +%F)"
+          } > "$RUNNER_TEMP/facts.md"
+          node bot/prompt.mjs planner --facts "$RUNNER_TEMP/facts.md" --config bot.config.json > "$RUNNER_TEMP/planner-prompt.md"
+          timeout 900 opencode run --auto --model "$WORKER_MODEL" "$(cat "$RUNNER_TEMP/planner-prompt.md")" < /dev/null
+
+      - name: Report created tasks
+        run: |
+          gh issue list --label bot:task --state open --limit 50 --json number,title -q '.[] | "#\(.number) \(.title)"'

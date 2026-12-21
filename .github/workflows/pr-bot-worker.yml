@@ -1,0 +1,212 @@
+name: pr-bot worker
+
+# One run = at most one small draft PR, then an independent verifier pass.
+# Trust level 1: the bot never merges. A human reads and merges.
+
+on:
+  schedule:
+    - cron: "17 5,8,11,14,17 * * *"
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+concurrency:
+  group: pr-bot-worker
+  cancel-in-progress: false
+
+env:
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  work:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      number: ${{ steps.pick.outputs.number }}
+      branch: ${{ steps.branch.outputs.branch }}
+      pr: ${{ steps.open.outputs.pr }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Setup
+        run: |
+          echo "DEFAULT_BRANCH=$(gh repo view --json defaultBranchRef -q .defaultBranchRef.name)" >> "$GITHUB_ENV"
+          echo "WORKER_MODEL=$(node -p "require('./bot.config.json').workerModel")" >> "$GITHUB_ENV"
+          echo "VERIFIER_MODEL=$(node -p "require('./bot.config.json').verifierModel")" >> "$GITHUB_ENV"
+          for l in bot:task bot:active bot:blocked bot:pr bot:ready bot:needs-work kind:lint kind:test kind:refactor kind:bug; do
+            gh label create "$l" --force >/dev/null 2>&1 || true
+          done
+
+      - name: Daily limit
+        run: node bot/guard.mjs count --config bot.config.json
+
+      - name: Pick a task
+        id: pick
+        run: |
+          if node bot/guard.mjs pick --config bot.config.json > "$RUNNER_TEMP/task.json"; then
+            NUMBER=$(node -p "JSON.parse(require('fs').readFileSync(process.argv[1],'utf8')).number" "$RUNNER_TEMP/task.json")
+            TITLE=$(node -p "JSON.parse(require('fs').readFileSync(process.argv[1],'utf8')).title" "$RUNNER_TEMP/task.json")
+            node -e "const fs=require('fs');const t=JSON.parse(fs.readFileSync(process.argv[1],'utf8'));fs.writeFileSync(process.argv[2],t.body)" "$RUNNER_TEMP/task.json" "$RUNNER_TEMP/task.md"
+            { echo "found=true"; echo "number=$NUMBER"; echo "title=$TITLE"; } >> "$GITHUB_OUTPUT"
+            echo "Picked task #$NUMBER: $TITLE" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "found=false" >> "$GITHUB_OUTPUT"
+            echo "No unblocked task in the queue." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Claim task
+        if: steps.pick.outputs.found == 'true'
+        run: gh issue edit "${{ steps.pick.outputs.number }}" --add-label bot:active
+
+      - name: Make branch
+        id: branch
+        if: steps.pick.outputs.found == 'true'
+        env:
+          NUMBER: ${{ steps.pick.outputs.number }}
+          TITLE: ${{ steps.pick.outputs.title }}
+        run: |
+          BRANCH="bot/${NUMBER}-$(node bot/guard.mjs slug --text "$TITLE")"
+          git checkout -b "$BRANCH"
+          echo "branch=$BRANCH" >> "$GITHUB_OUTPUT"
+
+      - name: Install opencode
+        if: steps.pick.outputs.found == 'true'
+        run: |
+          curl -fsSL https://opencode.ai/install | bash
+          echo "$HOME/.opencode/bin" >> "$GITHUB_PATH"
+
+      - name: Run worker
+        if: steps.pick.outputs.found == 'true'
+        env:
+          PR_BODY_PATH: ${{ runner.temp }}/pr-body.md
+          COMMIT_SUBJECT_PATH: ${{ runner.temp }}/commit-subject.txt
+        run: |
+          echo "PR_BODY_PATH=$PR_BODY_PATH" >> "$GITHUB_ENV"
+          echo "COMMIT_SUBJECT_PATH=$COMMIT_SUBJECT_PATH" >> "$GITHUB_ENV"
+          node bot/prompt.mjs worker --task "$RUNNER_TEMP/task.md" --config bot.config.json > "$RUNNER_TEMP/worker-prompt.md"
+          set +e
+          timeout 900 opencode run --auto --model "$WORKER_MODEL" "$(cat "$RUNNER_TEMP/worker-prompt.md")" < /dev/null > "$RUNNER_TEMP/agent.log" 2>&1
+          CODE=$?
+          set -e
+          tail -30 "$RUNNER_TEMP/agent.log" || true
+          echo "worker exit code: $CODE"
+          test "$CODE" -eq 0
+
+      - name: Guard the change
+        if: steps.pick.outputs.found == 'true'
+        run: |
+          git add -A
+          node bot/guard.mjs check --config bot.config.json --base "origin/$DEFAULT_BRANCH" --body "$PR_BODY_PATH" --subject "$COMMIT_SUBJECT_PATH"
+
+      - name: Verify
+        if: steps.pick.outputs.found == 'true'
+        run: bash bot/verify.sh
+
+      - name: Open draft PR
+        id: open
+        if: steps.pick.outputs.found == 'true'
+        env:
+          NUMBER: ${{ steps.pick.outputs.number }}
+          BRANCH: ${{ steps.branch.outputs.branch }}
+        run: |
+          git config user.name "pr-bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          SUBJECT=$(cat "$COMMIT_SUBJECT_PATH")
+          git commit -m "$SUBJECT"
+          git push -u origin "HEAD:refs/heads/$BRANCH"
+          printf '\n\nCloses #%s\n' "$NUMBER" >> "$PR_BODY_PATH"
+          gh pr create --draft --base "$DEFAULT_BRANCH" --head "$BRANCH" --title "$SUBJECT" --body-file "$PR_BODY_PATH" --label bot:pr
+          PR=$(gh pr view "$BRANCH" --json number -q .number)
+          echo "pr=$PR" >> "$GITHUB_OUTPUT"
+          gh issue edit "$NUMBER" --remove-label bot:active
+          gh issue comment "$NUMBER" --body "pr-bot opened draft PR #$PR for this task."
+
+      - name: Report failure
+        if: failure() && steps.pick.outputs.found == 'true'
+        env:
+          NUMBER: ${{ steps.pick.outputs.number }}
+        run: |
+          gh issue edit "$NUMBER" --remove-label bot:active --add-label bot:blocked || true
+          RUN="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          gh issue comment "$NUMBER" --body "pr-bot stopped on this task and marked it \`bot:blocked\`. Run log: $RUN . Remove the \`bot:blocked\` label to let the bot try again."
+
+  verify:
+    needs: work
+    if: needs.work.outputs.pr != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.work.outputs.branch }}
+          fetch-depth: 0
+
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Setup
+        run: |
+          echo "DEFAULT_BRANCH=$(gh repo view --json defaultBranchRef -q .defaultBranchRef.name)" >> "$GITHUB_ENV"
+          echo "VERIFIER_MODEL=$(node -p "require('./bot.config.json').verifierModel")" >> "$GITHUB_ENV"
+
+      - name: Install opencode
+        run: |
+          curl -fsSL https://opencode.ai/install | bash
+          echo "$HOME/.opencode/bin" >> "$GITHUB_PATH"
+
+      - name: Re-run checks
+        run: bash bot/verify.sh
+
+      - name: Build verifier prompt
+        env:
+          NUMBER: ${{ needs.work.outputs.number }}
+        run: |
+          gh issue view "$NUMBER" --json body -q .body > "$RUNNER_TEMP/task.md"
+          git fetch --no-tags origin "$DEFAULT_BRANCH"
+          git diff "origin/$DEFAULT_BRANCH...HEAD" > "$RUNNER_TEMP/diff.txt"
+          echo "exit code 0 from: bash bot/verify.sh (run on this PR head by the bot)" > "$RUNNER_TEMP/checks.txt"
+          node bot/prompt.mjs verifier --task "$RUNNER_TEMP/task.md" --diff "$RUNNER_TEMP/diff.txt" --checks "$RUNNER_TEMP/checks.txt" --config bot.config.json > "$RUNNER_TEMP/verifier-prompt.md"
+
+      - name: Run verifier
+        run: |
+          set +e
+          timeout 600 opencode run --auto --model "$VERIFIER_MODEL" "$(cat "$RUNNER_TEMP/verifier-prompt.md")" < /dev/null > "$RUNNER_TEMP/verdict.txt" 2>&1
+          CODE=$?
+          set -e
+          cat "$RUNNER_TEMP/verdict.txt"
+          test "$CODE" -eq 0
+
+      - name: Apply verdict
+        env:
+          PR: ${{ needs.work.outputs.pr }}
+        run: |
+          if node bot/guard.mjs verdict --file "$RUNNER_TEMP/verdict.txt"; then
+            gh pr edit "$PR" --add-label bot:ready
+            gh pr comment "$PR" --body "Verifier: PASS. Trust level 1: a human merges this PR. Sample it: read the diff."
+          else
+            gh pr edit "$PR" --add-label bot:needs-work
+            BODY="$(printf 'Verifier: NEEDS_WORK. Read the verdict before you merge:\n\n```\n%s\n```' "$(tail -40 "$RUNNER_TEMP/verdict.txt")")"
+            gh pr comment "$PR" --body "$BODY"
+          fi
