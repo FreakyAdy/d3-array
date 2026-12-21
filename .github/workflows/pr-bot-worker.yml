@@ -23,7 +23,7 @@ env:
 jobs:
   work:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 50
     outputs:
       number: ${{ steps.pick.outputs.number }}
       branch: ${{ steps.branch.outputs.branch }}
@@ -99,11 +99,15 @@ jobs:
           echo "COMMIT_SUBJECT_PATH=$COMMIT_SUBJECT_PATH" >> "$GITHUB_ENV"
           node bot/prompt.mjs worker --task "$RUNNER_TEMP/task.md" --config bot.config.json > "$RUNNER_TEMP/worker-prompt.md"
           set +e
-          timeout 900 opencode run --auto --model "$WORKER_MODEL" "$(cat "$RUNNER_TEMP/worker-prompt.md")" < /dev/null > "$RUNNER_TEMP/agent.log" 2>&1
+          timeout 1800 opencode run --auto --model "$WORKER_MODEL" "$(cat "$RUNNER_TEMP/worker-prompt.md")" < /dev/null > "$RUNNER_TEMP/agent.log" 2>&1
           CODE=$?
           set -e
-          tail -30 "$RUNNER_TEMP/agent.log" || true
           echo "worker exit code: $CODE"
+          echo "--- last 60 lines of the agent log ---"
+          tail -60 "$RUNNER_TEMP/agent.log" || true
+          echo "--- working tree after the worker ---"
+          git status --short || true
+          git diff --stat || true
           test "$CODE" -eq 0
 
       - name: Guard the change
